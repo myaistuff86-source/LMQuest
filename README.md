@@ -9,8 +9,9 @@ This is a VR version of **[Luigi's Mansion Recompiled](https://github.com/rob646
 ## What it does
 
 - Play on a big 3D screen, or in first person, looking through Luigi's eyes
-- Aim the flashlight and the vacuum with your hands, right- or left-handed
+- Aim the flashlight and the vacuum with your hands, right- or left-handed. You choose how the flashlight goes off: hold or press, B or the right grip
 - The Game Boy Horror in your hand
+- Story scenes on the big screen, or in first person if you like
 - A VR menu with comfort options and cheats
 - Vibration when you get hit, use the vacuum or meet a ghost, also on bHaptics gear
 - Texture packs and mods made for Luigi's Mansion Recompiled

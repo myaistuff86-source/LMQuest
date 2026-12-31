@@ -41,6 +41,9 @@
 #include <initializer_list>
 #include <iterator>
 
+#ifdef __ANDROID__
+float questCullMargin();  // quest_xr.cpp; above 1: LMQuest's first person draws this frame
+#endif
 namespace recomp {
 u32 copyDispCount();  // hle_gx.cpp
 namespace {
@@ -175,6 +178,84 @@ bool fitFrustum(u32 cam, float lightAspect, float viewAspect, Fit& fit) {
     return true;
 }
 
+#ifdef __ANDROID__
+// LMQuest's first person: the fit above follows the camera, which there is the player's head: every turn of the head laid
+// the shadow map's texels elsewhere, so all the edges in a lit room flickered. Here the map covers the whole room, wherever
+// he looks, and in a room it only ever grows: it begins as large as it will be needed, and stays so for the next visit. The light itself stays where the game has it: its view is made before
+// fn_8005D984, which only adds the lens. (With another eye or target there the shadows were drawn from one place and laid
+// down from another.)
+struct RoomFit {
+    int key = -1;  // the room and the kind of light
+    float tx = 0, ty = 0, zNear = 0, zFar = 0;
+};
+RoomFit sRoomFits[128][2];  // the room's light, and lightning's
+struct Need {
+    float tx, ty, zMin, zMax;
+};
+// What the light at L, looking at T, has to take in to cover the room.
+void needOf(V3 L, V3 T, V3 upHint, const float* lo, const float* hi, float least, Need& need) {
+    const V3 D = norm(sub(T, L));
+    V3 r, u;
+    basis(D, upHint, r, u);
+    for (int i = 0; i < 8; i++) {
+        const V3 v = sub(V3{i & 1 ? hi[0] : lo[0], i & 2 ? hi[1] : lo[1], i & 4 ? hi[2] : lo[2]}, L);
+        const float z = dot(v, D);
+        need.zMin = std::min(need.zMin, std::max(z, least));
+        if (z < least) continue;  // a corner beside or behind the light: that part goes without
+        need.zMax = std::max(need.zMax, z);
+        need.tx = std::max(need.tx, std::fabs(dot(v, r)) / z), need.ty = std::max(need.ty, std::fabs(dot(v, u)) / z);
+    }
+}
+bool roomFit(u32 cam, Fit& fit) {
+    const u32 rooms = rd32(VA(0x804D8170)), room = rd32(VA(0x803A3CA0) + 0xC) >> 24;
+    if (questCullMargin() <= 1.0f || (rooms >> 28) != 8 || room >= 0x80) return false;
+    const float gameFov = rdf32(cam + kCamLightFov), n = rdf32(cam + kCamLightNear), f = rdf32(cam + kCamLightFar);
+    const V3 L = rdv(cam + kCamEye), T = rdv(cam + kCamTarget);
+    const float gameTan = std::tan(gameFov * 0.5f * kDegToRad);
+    if (!(n > 1.0f && f > n * 1.01f) || !(gameTan > 0.001f && gameTan < 3.0f) || !(len(sub(T, L)) > 1.0f)) return false;
+    const u32 b = rooms + room * 0x30;
+    float lo[3], hi[3];
+    for (u32 k = 0; k < 3; k++) {
+        lo[k] = float(s32(rd32(b + 0x8 + 4 * k))) - 100.0f, hi[k] = float(s32(rd32(b + 0x14 + 4 * k))) + 100.0f;
+        if (!(hi[k] - lo[k] > 200.0f && hi[k] - lo[k] < 20000.0f)) return false;
+    }
+    const float least = 0.6f * n;
+    Need need{gameTan, gameTan, n, f};
+    needOf(L, T, rdv(cam + kCamUp), lo, hi, least, need);
+    const bool flash = n < 1500.0f;
+    RoomFit& was = sRoomFits[room][flash ? 1 : 0];
+    const int key = int(rd32(VA(0x804D80C8)) & 0xFF) << 8 | std::clamp(int(gameFov + 0.5f), 0, 255);  // (the map)
+    const bool fresh = was.key != key;
+    bool grown = fresh;
+    if (fresh) {
+        was = {key, 0.0f, 0.0f, 1e9f, 0.0f};
+        // The game's light is 4000 from Luigi, 20 degrees up, always on the same side (+z) and towards the middle of the
+        // room; so what it needs from all the places where he can be is known before he goes there.
+        Need all{gameTan, gameTan, n, f};
+        for (int i = 0; i < 12 && !flash; i++) {
+            const V3 at{lo[0] + 100.0f + (i % 3) * 0.5f * (hi[0] - lo[0] - 200.0f), i / 3 & 1 ? lo[1] + 400.0f : (lo[1] + hi[1]) / 2 + 300.0f,
+                        i / 6 ? hi[2] - 100.0f : lo[2] + 100.0f};
+            const V3 way = norm(V3{(lo[0] + hi[0]) / 2 - at.x, 0.0f, hi[2] + 1350.0f - at.z});
+            needOf(add(at, V3{way.x * 3747.0f, 1400.0f, way.z * 3747.0f}), at, V3{0, 1, 0}, lo, hi, least, all);
+        }
+        was.tx = std::min(all.tx, 1.2f), was.ty = std::min(all.ty, 1.2f), was.zNear = std::max(all.zMin * 0.98f, 0.5f * n), was.zFar = all.zMax * 1.02f;
+    }
+    const auto snapUp = [](float v, float step) { return std::pow(step, std::ceil(std::log(v) / std::log(step))); };
+    if (need.tx = std::min(need.tx, 1.2f); need.tx > was.tx) was.tx = snapUp(need.tx * 1.02f, 1.12f), grown = true;
+    if (need.ty = std::min(need.ty, 1.2f); need.ty > was.ty) was.ty = snapUp(need.ty * 1.02f, 1.12f), grown = true;
+    if (need.zMin < was.zNear) was.zNear = std::max(1.0f / snapUp(1.0f / need.zMin, 1.12f), 0.5f * n), grown = true;
+    if (need.zMax > was.zFar) was.zFar = snapUp(need.zMax, 1.12f), grown = true;
+    fit = {2.0f * std::atan(was.ty) / kDegToRad, std::clamp(was.tx / was.ty, 0.1f, 10.0f), was.zNear, was.zFar};
+    static int said = 0;
+    if (grown && said < 60) {
+        said++;
+        log("[xr] shadow map of room %u%s: the light at %.0f %.0f %.0f, Luigi's %.0f %.0f %.0f; %.1f degrees, %.2f as wide, %.0f to %.0f (the game's: %.1f, %.0f to %.0f)", room,
+            fresh ? "" : " grows", L.x, L.y, L.z, T.x, T.y, T.z, fit.fov, fit.aspect, fit.zNear, fit.zFar, gameFov, n, f);
+    }
+    return true;
+}
+#endif
+
 bool sCasterSnap = false;
 // LM_SHADOW_SNAP=0 (test aid): blend the shadow pass and the receivers' shadow matrices as before.
 // LM_SHADOW_SNAP: 3 (default) consistent blend: the caster pass factored by the light's camera and
@@ -266,8 +347,14 @@ HLE(fn_8005D984) {
     const V3 target = rdv(cam + kCamTarget);
     const float fov = rdf32(cam + kCamLightFov), zNear = rdf32(cam + kCamLightNear), zFar = rdf32(cam + kCamLightFar);
     Fit fit{};
+#ifdef __ANDROID__
+    const bool whole = active && perspective && gameplay && roomFit(cam, fit);
+    const bool refit = whole || (active && perspective && gameplay && r.shadowAnyDistance &&
+                                 fitFrustum(cam, wideAspect, aspect / ws::factor(), fit));
+#else
     const bool refit = active && perspective && gameplay && r.shadowAnyDistance &&
                        fitFrustum(cam, wideAspect, aspect / ws::factor(), fit);
+#endif
 
     static u32 sCalls = 0;
     if (sShadowLog && active && (sCalls++ % sShadowLogEvery) == 0) {

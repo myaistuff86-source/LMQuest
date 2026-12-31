@@ -62,6 +62,7 @@ bool questFirstNow();  // quest_xr.cpp
 bool questHand(int left, const float feet[3], float at[3], float forward[3], float up[3]);
 void questArm(bool follows);
 bool questPulling();
+bool questStands();  // quest_xr.cpp
 bool questMirrorNow();
 bool questLefty();
 int questFace(float& x, float& z);
@@ -884,6 +885,15 @@ struct Torch {
     u32 frame = 0;          // and when
     bool still = false;
 } sTorch;
+// The vacuum's nozzle in the training room, where Luigi has no flashlight: with the trigger let go the game puts it on his back
+// and the hand was empty. It stays in the hand there, as it lay in it when it last pulled.
+struct {
+    M34 grip{{{0.388f, -0.445f, -0.585f, 13.64f}, {-0.325f, 0.330f, -0.532f, 1.86f}, {0.731f, 0.433f, -0.265f, 0.12f}}};  // in the hand joint's space, with its slimmer shape; as seen in play
+    int count = 1;
+} sRest;
+bool nozzleRests(u32 held) {
+    return rd32(VA(0x804D80C8)) == 3 && inGuest(held) && rd32(held + 0x3C) != kTorch && !questPulling() && sRest.count > 0 && frame::guestFrames() - sTorch.frame <= 2;
+}
 // In a mirrored mansion the game's Luigi is the player's mirror image, but his right hand still has to be the player's right one,
 // as the game hangs all he holds on that joint: his arms cross. Nobody is to see that. For the mirrors and shadows there is a second
 // pair of arms, as in a house that is the right way round, and all of him is turned round, left for right, with what he holds.
@@ -1051,7 +1061,7 @@ void moveArm(Ctx&, u32 obj, u32 mdl, u32 joints, u32 nj) {
                 if (type == kTorch) {
                     turn = holdHand(sTorch.front, back, ahead, across, now);
                 } else if (const V3 off = inGuest(held) ? V3{gu::rdf(held + 0x44) - at[0], gu::rdf(held + 0x48) - at[1], gu::rdf(held + 0x4C) - at[2]} : V3{999, 0, 0};
-                           type != kTorch && len(off) < 50.0f) {
+                           type != kTorch && (len(off) < 50.0f || nozzleRests(held))) {
                     turn = pointNozzle(turn, ahead);  // the nozzle is still in it
                 } else {
                     turn = holdHand(fingers, back, ahead, across, now);  // empty, as the left one
@@ -1198,8 +1208,25 @@ bool questTorchView(u32 obj, u32 mv, float out[12]) {
             sTurned[obj] = true;
             return give(mul(readM(mv), mul(inverse(place), mul(there, place))));
         }
+        if (tracked && nozzleRests(held) && playersView(held + 8, mv))
+            return give(mul(readM(mv), mul(inverse(readM(held + 8)), mul(sTorch.hand, sRest.grip))));
         if (!tracked || !questPulling() || !nozzleHeld(held, {at[0], at[1], at[2]}) || !slimmer(luigi, slim)) return false;
         const M34 place = readM(held + 8), now = mul(readM(mv), mul(inverse(place), mul(slim, place)));
+        if (sTorch.still && frame::guestFrames() - sTorch.frame <= 2) {
+            const M34 rel = mul(inverse(sTorch.hand), mul(slim, place));
+            // Really in it? With a script in charge the trigger does nothing, and it hangs on his back.
+            const u32 dir = rd32(luigi + 0x80C + 0x9C);
+            const bool points = inGuest(dir) && gu::rdf(dir) * to[0] + gu::rdf(dir + 4) * to[1] + gu::rdf(dir + 8) * to[2] > 0.95f;
+            const V3 off = V3{gu::rdf(held + 0x44), gu::rdf(held + 0x48), gu::rdf(held + 0x4C)} - trans(sTorch.hand);
+            const bool good = points && len(off) < 20.0f;
+            if (good) for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 4; j++) sRest.grip.m[i][j] = sRest.count ? sRest.grip.m[i][j] + (rel.m[i][j] - sRest.grip.m[i][j]) * 0.2f : rel.m[i][j];
+            if (good && ++sRest.count == 30) {
+                const auto& g = sRest.grip.m;
+                log("[xr] the nozzle in the hand: %.3f %.3f %.3f %.2f / %.3f %.3f %.3f %.2f / %.3f %.3f %.3f %.2f", g[0][0], g[0][1], g[0][2], g[0][3], g[1][0], g[1][1], g[1][2],
+                    g[1][3], g[2][0], g[2][1], g[2][2], g[2][3]);
+            }
+        }
         for (int i = 0; i < 12; i++) out[i] = now.m[i / 4][i % 4];
         return true;
     }
@@ -1415,13 +1442,42 @@ void questNormals(u32 obj) {
 }
 }  // namespace recomp::silly
 namespace recomp {
+// For the log: the vacuum in E. Gadd's lab and the training room, where no flashlight takes its place.
+static void noteNozzle(u32 luigi, u32 held, const float at[3], const char* how) {
+    static u32 calls = 0;
+    static int said = 0;
+    const u32 map = rd32(VA(0x804D80C8));
+    if ((map != 1 && map != 3) || calls++ % 45 != 0 || said++ >= 30) return;
+    log("[xr] map %u: the nozzle, type %u, at %.0f %.0f %.0f, the hand %.0f %.0f %.0f, Luigi %.0f %.0f %.0f, flags %08X: %s", map, rd32(held + 0x3C), gu::rdf(held + 0x44), gu::rdf(held + 0x48),
+        gu::rdf(held + 0x4C), at[0], at[1], at[2], gu::rdf(luigi + 0x44), gu::rdf(luigi + 0x48), gu::rdf(luigi + 0x4C), rd32(luigi + 0x40), how);
+}
+// Are the player's hands not to be seen? While Luigi stands still for a script or a call they would hang in the air. In the
+// training room the professor is on the Game Boy all the time and Luigi plays on: there they go with the player.
+bool questHandsGone() {
+    using namespace silly;
+    if (rd32(VA(0x804D80C8)) != 3) return questStands();
+    const bool gone = frame::guestFrames() - sTorch.frame > 2;
+    static int said = 0;
+    static bool was = true;
+    if (gone != was && said++ < 12) log("[xr] the training room: the hands %s", gone ? "are gone" : "are there");
+    was = gone;
+    return gone;
+}
 bool questNozzleAway() {  // on his back, not in the player's hand
     using namespace silly;
     const u32 luigi = rd32(VA(0x803D48A0)), held = inGuest(luigi) ? rd32(luigi + 0x7A4) : 0;
-    if (!inGuest(held) || rd32(held + 0x3C) == kTorch || questPulling()) return false;
+    if (!inGuest(held)) return false;
+    if (rd32(held + 0x3C) == kTorch || questPulling()) {
+        const float none[3] = {};
+        noteNozzle(luigi, held, none, questPulling() ? "pulling" : "the flashlight");
+        return false;
+    }
+    if (nozzleRests(held)) return false;
     const float feet[3] = {gu::rdf(luigi + 0x44), gu::rdf(luigi + 0x48), gu::rdf(luigi + 0x4C)};
     float at[3], to[3], up[3];
-    return questHand(0, feet, at, to, up) && !nozzleHeld(held, {at[0], at[1], at[2]});
+    const bool tracked = questHand(0, feet, at, to, up), away = tracked && !nozzleHeld(held, {at[0], at[1], at[2]});
+    if (tracked && away) noteNozzle(luigi, held, at, "not shown, on his back");
+    return away;
 }
 }  // namespace recomp
 namespace recomp::silly {

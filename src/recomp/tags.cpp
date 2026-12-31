@@ -134,6 +134,9 @@ bool questInScene();                   // enhanced_lighting.cpp
 bool questMainCamera();
 }
 bool questStands();                    // quest_xr.cpp
+namespace recomp {
+bool questHandsGone();                 // silly.cpp
+}
 bool questHandsBlink();
 namespace recomp {
 bool questNozzleAway();                // silly.cpp
@@ -187,11 +190,11 @@ bool questOwn(u32 s3d, bool& hidden) {
     };
     if (is(0x7A8)) hidden = true;
     if (is(0x7A4)) {
-        hidden = questNozzleAway() || questStands();
+        hidden = questNozzleAway() || questHandsGone();
         return true;
     }
     if (rd32(luigi + 4) != s3d) return false;
-    hidden = hidden || questStands();
+    hidden = hidden || questHandsGone();
     return true;
 }
 #endif
@@ -491,6 +494,7 @@ HLE(fn_8001F138) {
     callOriginal(c, "fn_8001F138");
 }
 #ifdef __ANDROID__
+void questRoomsAgain(Ctx& c);
 int questDoorways(const float (*&middles)[3]);  // portal_fix.cpp: open doorways of the walk before this drawing
 namespace {
 u32 sQuestNodes = 0;  // of the model being drawn, 0: not in first person
@@ -499,11 +503,12 @@ u32 sQuestNodes = 0;  // of the model being drawn, 0: not in first person
 bool questLeaveOut(u32 node) {
     if (!(rd8(node + 9) & 4)) return false;
     if (!questNearWall()) return true;
-    // A wall once seen in a doorway stays out for a while: the walk through the rooms does not find each doorway each time.
+    // A wall once seen in a doorway stays out for a moment longer, no more: once the door has closed the room behind it is
+    // gone, and without the wall there is only black.
     static u32 shutNode[16], shutUntil[16];
     const u32 now = copyDispCount();
-    for (u32 i = 0; i < 16; i++)
-        if (shutNode[i] == node && s32(shutUntil[i] - now) > 0 && s32(shutUntil[i] - now) < 100) return true;
+    bool held = false;
+    for (u32 i = 0; i < 16; i++) held = held || (shutNode[i] == node && s32(shutUntil[i] - now) > 0 && s32(shutUntil[i] - now) < 100);
     float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f}, thin = 1e9f;
     const auto f = [&](u32 at) { return std::bit_cast<float>(rd32(node + at)); };
     for (int corner = 0; corner < 8; corner++) {  // its box, in the world by the node's matrix (+0x54)
@@ -531,7 +536,7 @@ bool questLeaveOut(u32 node) {
                 slot = i;
                 if (shutNode[i] == node) break;
             }
-        shutNode[slot] = node, shutUntil[slot] = now + 90;
+        shutNode[slot] = node, shutUntil[slot] = now + 4;
     }
     static u32 seen[48];
     static u32 count = 0;
@@ -543,7 +548,7 @@ bool questLeaveOut(u32 node) {
                     shut ? "left out (an open doorway)" : "drawn");
         for (int i = 0; i < n && i < 6; i++) std::printf("[xr]   open doorway at %.0f %.0f %.0f\n", m[i][0], m[i][1], m[i][2]);
     }
-    return shut;
+    return shut || held;
 }
 }  // namespace
 #endif
@@ -555,6 +560,7 @@ HLE(fn_80015CF4) {
     // node): 4 the wall towards the camera, left out; 8 and 0x80 pillars and ceilings, which fade. lbl_804D81B4 != 0
     // draws every part as it is.
     if (questFirstNow()) {
+        if (c.r[4] == 0 && c.r[5] == 0 && questInScene()) questRoomsAgain(c);
         const u32 whole = VA(0x804D81B4);
         const u8 was = u8(rd8(whole));
         const u32 nodes = rd32(c.r[3] + 0x3C), before = sQuestNodes;

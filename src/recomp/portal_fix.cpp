@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iterator>
+#include <string>
 
 #ifdef __ANDROID__
 float questCullMargin();  // quest_xr.cpp
@@ -119,6 +120,103 @@ void questPortalsDone() {  // once a frame
     sLastDoorCount = sDoorCount;
     sPortalCount = sWalks = 0;
     sDoorCount = 0;
+}
+// Right before the main view is drawn: the list of rooms to draw (0x14 bytes each: +0 how far faded in, 255 whole; +4 the
+// model), completed. The game leaves out what its own camera does not see, its doorways lead one way only (the foyer shows the
+// landing above its stairs, never the other way round), and on the way from one part to the next both fade through black.
+// In first person every loaded room that is joined to Luigi's by open doorways, in either direction, is there as a whole.
+static u32 sRoomsLeft = 0;
+void questRooms(Ctx& c) {
+    if (questCullMargin() <= 1.0f || !ver::usa()) return;  // (raw addresses)
+    constexpr u32 kList = 0x803A4470u, kCount = 0x804D81F0u, kMost = 16;
+    const auto guest = [](u32 a) { return a >= 0x80000000u && a < 0x817F0000u; };
+    const u32 rooms = rd32(0x804D8170u), portals = rd32(0x804D8174u), objects = rd32(0x804D8178u), count = rd8(0x804D817Cu), models = rd32(0x804D818Cu);
+    const u32 here = rd32(0x803A3CA0u + 0xC) >> 24;
+    u32 n = rd32(kCount);
+    if (!guest(rooms) || !guest(portals) || !guest(objects) || !guest(models) || here >= count || n == 0 || n > kMost) return;
+    const u32 before = n;
+    wr8(0x804D0050u, 0xFF);  // the fade from one part to the next: over
+    // Whole, and each only once.
+    u32 kept = 0;
+    for (u32 i = 0; i < n; i++) {
+        const u32 from = kList + 0x14 * i, to = kList + 0x14 * kept, model = rd32(from + 4);
+        bool twice = false;
+        for (u32 k = 0; k < kept; k++) twice = twice || rd32(kList + 0x14 * k + 4) == model;
+        if (twice) continue;
+        if (to != from)
+            for (u32 b = 0; b < 0x14; b += 4) wr32(to + b, rd32(from + b));
+        wr8(to, 0xFF);
+        kept++;
+    }
+    n = kept;
+    wr32(kCount, n);
+    const auto modelOf = [&](u32 room) -> u32 {  // as fn_800130BC looks it up; 0: not loaded
+        const u32 id = rd32(objects + room * 0x14C + 0x10) & 0xFF, loaded = rd8(0x804D8198u);
+        for (u32 i = 0; i < loaded && i < 78; i++)
+            if (rd32(0x803A3F30u + 4 * i) == id) return models + i * 0x7C;
+        return 0;
+    };
+    const auto listed = [&](u32 model) {
+        for (u32 i = 0; i < n; i++)
+            if (rd32(kList + 0x14 * i + 4) == model) return true;
+        return false;
+    };
+    static const u32 rect = hleAlloc(8);
+    u32 queue[12], total = 0;
+    const auto known = [&](u32 room) { return std::find(queue, queue + total, room) != queue + total; };
+    std::string added;
+    queue[total++] = here;
+    sDoorCount = 0;
+    for (u32 q = 0; q < total; q++)
+        for (u32 room = 0; room < count; room++) {
+            const u32 list = rd32(rooms + room * 0x30 + 0x28);
+            if (list < 0x80000000u || list >= 0x817F0000u) continue;
+            for (u32 i = 0; i < 32; i++) {
+                const s16 no = rdS16(list + 2 * i);
+                if (no < 0) break;
+                const u32 portal = portals + u32(no) * 0x1C, from = rd8(portal + 0x1A), to = rd8(portal + 0x1B);
+                if (from != room || !(rd8(portal) & 1) || rd8(portal + 1) == 3 || (from != queue[q] && to != queue[q])) continue;
+                const u32 other = from == queue[q] ? to : from;
+                if (other >= count) continue;
+                const u32 model = modelOf(other);
+                if (!model) continue;
+                // A door that begins to open: the game draws the room behind it, but the door still counts as shut. The wall
+                // round it must be out already, or its black back fills the doorway.
+                const bool shut = s8(gu::call(c, GU_SYM("fn_8001B278"), {rd32(portal + 4)})) != 0;
+                if (shut && !listed(model)) continue;
+                if (sDoorCount < int(std::size(sDoors))) {
+                    static const u32 corners = hleAlloc(4 * 12);
+                    gu::call(c, GU_SYM("fn_80018238"), {portal, corners});
+                    float m[3] = {};
+                    for (int k = 0; k < 12; k++) m[k % 3] += gu::rdf(corners + 4 * k) / 4;
+                    bool noted = false;  // (seen from its other side already)
+                    for (int k = 0; k < sDoorCount; k++) noted = noted || std::equal(m, m + 3, sDoors[k]);
+                    if (!noted) std::copy(m, m + 3, sDoors[sDoorCount++]);
+                }
+                if (shut || known(other) || total >= std::size(queue)) continue;  // (two rooms can share more than one doorway)
+                queue[total++] = other;
+                if (listed(model) || n >= kMost - 1) continue;
+                s16 screen[4];
+                for (int k = 0; k < 4; k++) screen[k] = rdS16(0x803A3C98u + 2 * u32(k));
+                const u32 object = objects + other * 0x14C;
+                wrRect(rect, screen);
+                gu::call(c, GU_SYM("fn_800130BC"), {rd32(object + 0x10), 0xFF, rect});  // as the game's walk adds a room ...
+                wrRect(rect, screen);
+                gu::call(c, GU_SYM("fn_8001CB9C"), {1, object, rect, 0xFF});  // ... and what stands in it
+                n = rd32(kCount);
+                added += " " + std::to_string(other);
+            }
+        }
+    sRoomsLeft = n;
+    static u64 was = ~0ull;
+    static int said = 0;
+    if (const u64 now = u64(here) << 32 | before << 16 | n << 8 | total; now != was && said < 60) {
+        was = now, said++;
+        log("[xr] rooms: Luigi's %u, the game drew %u, now %u; joined to it %u; added:%s", here, before, n, total - 1, added.empty() ? " none" : added.c_str());
+    }
+}
+void questRoomsAgain(Ctx& c) {  // the rooms are being drawn: is it still the completed list?
+    if (ver::usa() && rd32(0x804D81F0u) != sRoomsLeft) questRooms(c);
 }
 int questDoorways(const float (*&middles)[3]) {
     middles = sLastDoors;

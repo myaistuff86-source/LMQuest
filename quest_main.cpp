@@ -67,7 +67,7 @@ int main(int argc, char* argv[]) {
     setenv("LM_ACCURACY", "0", 0);
     setenv("LM_PIPELINE_THREADS", "5", 0);
     startLog(std::string(ext) + "/log.txt");
-    std::printf("[quest] LMQuest 0.72\n");
+    std::printf("[quest] LMQuest 0.83\n");
     questProfile();
     if (!questXrStart()) questInputStart();  // the headset, else the flat window's pointer
     return aurora_main(argc, argv);

@@ -364,7 +364,9 @@ void set_render_viewport(const gfx::Viewport& viewport) noexcept {
   g_gxState.renderViewport = viewport;
   if (g_gxState.phase >= 2 && gfx::stereo::recording_placed()) {
     const auto size = gfx::get_render_target_size(); // the vertex shader places the viewport in the panel
-    gfx::set_viewport({0.f, 0.f, static_cast<float>(size.x), static_cast<float>(size.y), viewport.znear, viewport.zfar});
+    // Nearer than the player's hands: what the display shows is in front of them.
+    constexpr float kSlice = 0.08f;
+    gfx::set_viewport({0.f, 0.f, static_cast<float>(size.x), static_cast<float>(size.y), viewport.znear * kSlice, viewport.zfar * kSlice});
     return;
   }
   gfx::set_viewport(viewport);

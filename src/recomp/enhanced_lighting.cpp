@@ -30,6 +30,11 @@
 
 #ifdef __ANDROID__
 bool questStands();  // quest_xr.cpp
+bool questCalling();
+bool questStoryInside();
+namespace recomp {
+bool questHandsGone();  // silly.cpp
+}
 #endif
 namespace recomp {
 u32 copyDispCount();  // hle_gx.cpp
@@ -741,10 +746,48 @@ void endPendingDraw();
 }
 bool inGameplay();  // shadows.cpp
 void questPortalsDone();  // portal_fix.cpp
+void questRooms(Ctx& c);
 namespace {
 // First person needs the camera this frame is drawn with, and where Luigi is.
 bool sQuestInScene = false;
 float sQuestView[12];  // the main view's camera, as the drawing of the scene began
+// A scene of the story: a script of the game runs (skip.cpp), has put the display away and has Luigi in its hands. Its camera
+// shows what matters, often with another Luigi in the picture: seen from where the player's Luigi waits, one stands beside
+// it all. So these are on the big screen. Not the professor's calls, nor what somebody says with the display still there.
+bool questStory(u32 luigi) {
+    const bool script = rd32(VA(0x803D2D40) + 0x0C) != 0, away = rd32(VA(0x804D8088)) != 0, stopped = (rd32(luigi + 0x40) & 0x10) != 0;
+    const bool stands = questStands(), call = questCalling() || rd32(VA(0x804D846C)) == 3;
+    static u32 was = ~0u;
+    static int said = 0;
+    if (const u32 now = script | away << 1 | stopped << 2 | stands << 3 | call << 4; script && now != was && said < 80) {
+        was = now, said++;
+        log("[xr] a script: display %s, Luigi %s%s%s", away ? "away" : "there", stopped ? "stopped" : "free", stands ? ", stands" : "", call ? ", a call" : "");
+    }
+    static int count = 0;
+    static bool on = false;
+    const bool training = rd32(VA(0x804D80C8)) == 3;  // (its script talks to him all the time)
+    // A new game's first moments in the foyer: he is free by his flags, but the controls do nothing. The same, unless he walks.
+    static float at[3] = {};
+    static int still = 0;
+    float gone = 0;
+    for (u32 i = 0; i < 3; i++) {
+        const float now = rdf32(luigi + 0x44 + 4 * i);
+        gone += std::fabs(now - at[i]);
+        at[i] = now;
+    }
+    still = script && away && gone < 0.5f ? std::min(still + 1, 1000) : 0;
+    const bool taken = script && away && (stopped || stands || still > 15) && !call && !training;
+    // In the middle of play not at once: a Boo caught, and the game holds him for a moment before the professor calls.
+    static int playing = 0, wait = 5;
+    if (!script) playing = std::min(playing + 1, 1000);
+    else if (playing) wait = playing > 30 ? 24 : 5, playing = 0;
+    count = call ? 0 : taken ? std::min(count + 1, on ? 12 : wait) : std::max(count - 1, 0);
+    const bool next = on ? count > 0 : count >= wait;  // (a script may let go of him for a moment)
+    if (next && !on) count = 12;
+    if (next != on && questFirstMode()) log("[xr] a scene of the story %s", next ? "begins" : "ends");
+    on = next;
+    return on && !questStoryInside();
+}
 void questSceneNow(Ctx&) {
     QuestScene s{};
     const u32 cam = VA(0x803A3820);
@@ -764,6 +807,7 @@ void questSceneNow(Ctx&) {
         for (float v : s.feet) good = good && std::fabs(v) < 50000.0f;
         // Looking through the Game Boy Horror the camera is Luigi's own eyes, 100 units from its target.
         s.play = good && inGameplay() && apart > 300.0f * 300.0f;
+        s.play = s.play && !questStory(luigi);
         static bool said = false;
         if (s.play && !said) {
             said = true;
@@ -791,7 +835,7 @@ void questDrawBeam() {
     if (const unsigned now = aurora_xr_beams(); now != seen) seen = now, since = 0;
     else since++;
     frames++;
-    const float strength = questFirstNow() && !questStands() ? questBeam() : 0.0f;
+    const float strength = questFirstNow() && !questHandsGone() ? questBeam() : 0.0f;
     shown = std::clamp(shown + (since < 4 ? 0.2f : -0.25f), 0.0f, 1.0f);
     const u32 luigi = rd32(VA(0x803D48A0));
     static questbeam::Dust loose;  // what the vacuum moves
@@ -926,6 +970,7 @@ HLE(fn_8000BB98) {
     if (main) enh::beginScene();
 #ifdef __ANDROID__
     if (main) {
+        questRooms(c);
         questSceneNow(c);
         GXSetPhaseAurora(1);
         sQuestInScene = true;

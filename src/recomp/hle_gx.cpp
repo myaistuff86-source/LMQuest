@@ -508,6 +508,8 @@ std::vector<QuestPiece> sQuestPieces;
 struct QuestShade { u32 image; int wide, high; };
 std::vector<QuestShade> sQuestShades;
 bool sQuestDrop = false;
+int sQuestHeldDepth = 0;   // the noise on its screen is drawn from inside the whole
+u32 sQuestBodyImage = 0;   // the picture of its body
 // The count of the caught Boos: the picture of a Boo and "2/50", low in the middle of the display (160 to 317 across and
 // from 396 down, of 640x480; it slides up from below). All of it is drawn by the game's fn_80050D98.
 bool sQuestCount = false;
@@ -555,6 +557,7 @@ void questPiecesEnd() {
         for (int i = 0; i < 4; i++) sQuestBodyBox[i] = body->box[i];
         sQuestBodyKnown = true;
         sQuestBodyAge = 0;
+        sQuestBodyImage = body->image;
         sQuestLeftmost = body->box[0];
         for (const auto& p : sQuestPieces) sQuestLeftmost = std::min(sQuestLeftmost, p.box[0]);
         static int calls = 0;
@@ -671,6 +674,12 @@ bool coversScreen() {
         questTry(lo, hi, loY, hiY, k, off);
         questPiece(lo, hi, loY, hiY);
     }
+    // In some calls the game draws its body once more, outside of all that: it stood beside the text, next to the one in the hand.
+    if (!sQuestMeasure && sQuestBodyImage && questFirstNow() && sTevMap[0] < 8 && sQuestMap[sTevMap[0]].image == sQuestBodyImage) {
+        sQuestDrop = true;
+        static int said = 0;
+        if (said++ < 3) log("[xr] another Game Boy on the display, %.0f by %.0f at %.0f %.0f: left out", (hi - lo) * 320, (hiY - loY) * 240, lo * 320, loY * 240);
+    }
     if (sQuestMeter && hi - lo < 1.2f && hiY - loY < 1.2f) {
         const f32 k = ws::factor(), off = f32(sHeldAnchor) * (1.0f - k);
         sQuestMeterNow[0] = std::min(sQuestMeterNow[0], lo * k + off);
@@ -714,6 +723,7 @@ ProjMode classifyHeld() {
 // LMQuest: the Game Boy Horror of the head-up display is drawn between these: it goes to the player's hand, and where
 // it lies in the picture is measured (NDC: left, right, bottom, top).
 void questHeldBegin() {
+    if (sQuestHeldDepth++ > 0) return;
     sQuestBox[0] = sQuestBox[2] = 9;
     sQuestBox[1] = sQuestBox[3] = -9;
     sQuestMeasure = true;
@@ -732,7 +742,8 @@ bool questMeterBegin() {
         const f32 k = ws::factor(), points = 320 / k;  // the picture is wide: so many of the display's points for one across
         const f32 wide = std::max((b[1] - b[0]) * points, 1.0f), high = std::max((b[3] - b[2]) * 240, 1.0f);
         sQuestMeterBy = std::min({1.0f, 80 / wide, 60 / high});
-        const f32 right = (sQuestBodyBox[0] - 8) / 320 * k + sQuestBodyOff, middle = (sQuestBodyBox[3] - 64) / 240;  // as high as its screen
+        const f32 aside = rd32(VA(0x804D846C)) == 3 ? 60.0f : 8.0f;  // (in the training room they came to lie on the large Game Boy)
+        const f32 right = (sQuestBodyBox[0] - aside) / 320 * k + sQuestBodyOff, middle = (sQuestBodyBox[3] - 64) / 240;  // as high as its screen
         sQuestMeterAt[0] = right - sQuestMeterBy * b[1];
         sQuestMeterAt[1] = middle - sQuestMeterBy * (b[2] + b[3]) / 2;
         sQuestHeartsHalf = sQuestMeterBy * high / 2;
@@ -779,12 +790,18 @@ void questPortraitBegin() {
     sQuestCall[2] = 0;
     sQuestPortrait = true;
 }
-void questPortraitEnd() {
+bool questPortraitEnd(bool held) {  // -> as large as the Game Boy's screen
     sQuestPortrait = false;
     const f32* v = sQuestCall;
-    if (v[2] < 20 || v[2] > 320 || v[3] < 20 || v[3] > 240) return;
+    const f32 wide = v[2] / std::max(ws::factor(), 0.1f);
+    const bool small = wide > 98 && wide < 122 && v[3] > 74 && v[3] < 94;
+    static int said = 0;
+    static f32 was = 0;
+    if (std::fabs(wide - was) > 4 && said < 24) said++, was = wide, log("[xr] a picture of its own: %.0f by %.0f at %.0f,%.0f, mode %u%s", wide, v[3], v[0], v[1], rd32(VA(0x804D846C)), held ? ", in the hand" : "");
+    if (!held || v[2] < 20 || v[2] > 320 || v[3] < 20 || v[3] > 240) return small;
     const f32 box[4] = {v[0] / 320 - 1, (v[0] + v[2]) / 320 - 1, 1 - (v[1] + v[3]) / 240, 1 - v[1] / 240};
     questCallBox(box);
+    return small;
 }
 // The same for the windows with text (tags.cpp).
 void questTextBegin() {
@@ -798,6 +815,8 @@ void questTextEnd() {
     if (b[1] - b[0] > 0.02f && b[3] - b[2] > 0.02f) questTextWindow(b);
 }
 bool questHeldEnd(float box[4]) {
+    if (--sQuestHeldDepth > 0) return false;
+    sQuestHeldDepth = 0;
     sQuestMeasure = false;
     questPiecesEnd();
     GXSetPhaseAurora(2);

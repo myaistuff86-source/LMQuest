@@ -27,7 +27,7 @@ void questHeldBegin();  // hle_gx.cpp
 bool questMeterBegin();  // false: there is no Game Boy to put it on
 void questMeterEnd();
 void questPortraitBegin();
-void questPortraitEnd();
+bool questPortraitEnd(bool held);
 bool questHeldEnd(float box[4]);
 bool questOwn(u32 s3d, bool& hidden);  // tags.cpp
 u8 questOwnPhase(u32 s3d);
@@ -304,10 +304,15 @@ HLE(fn_80114E18) {
     if (lock) interp::pushFrameLock();
     if (join) interp::pushTextViewJoin(0x8003D634u);
 #ifdef __ANDROID__
-    const bool held = questFirstNow() && sCallAnchored;  // E. Gadd calls
-    if (held) questHeldBegin(), questPortraitBegin();
+    // E. Gadd calls. Not all his calls set the mode (3): the others are known by the size of the picture, that of the Game
+    // Boy's screen (110x84), in the frame before.
+    static u32 smallAt = ~0u;
+    const bool first = questFirstNow();
+    const bool held = first && (sCallAnchored || (smallAt != ~0u && frame - smallAt <= 1));
+    if (held) questHeldBegin();
+    if (first) questPortraitBegin();
     callOriginal(c, "fn_80114E18");
-    if (held) questPortraitEnd();
+    if (first && questPortraitEnd(held)) smallAt = frame;
     if (float box[4]; held) questHeldEnd(box);
 #else
     callOriginal(c, "fn_80114E18");

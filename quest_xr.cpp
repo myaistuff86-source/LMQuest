@@ -56,6 +56,8 @@ struct Choices {
     bool hand = true;     // the right hand aims
     bool nearWall = true;
     int beam = 2;  // the flashlight's beam in the air: 0 off, 1 faint, 2 normal, 3 dusty
+    int lamp = 0;  // the flashlight goes off: 0 while B is held, 1 B switches it, 2 while the right grip is held, 3 the grip switches it
+    bool story = false;  // the scenes of the story: from Luigi's place instead of on the big screen
     int cut = 1;   // 3D in first person's cutscenes: 0 flat, 1 soft, 2 full
     int shake = 2;  // vibration: off, light, normal, strong
     int hit = 1;   // first person, after a hit: 0 the hands blink (the game's own sign), 1 a red flash, 2 both
@@ -73,7 +75,7 @@ std::string sChoiceFile;
 std::atomic<float> sFocus{800.0f};
 std::atomic<bool> sFirst{false}, sHandAims{true}, sNearWall{true};
 std::atomic<int> sBeam{2}, sHitLook{0};
-std::atomic<bool> sLefty{false}, sHearts{false};
+std::atomic<bool> sLefty{false}, sHearts{false}, sStoryInside{false};
 std::atomic<int> sSharp{0}, sTextSize{100}, sTextAway{1};
 std::atomic<uint64_t> sHitAt{0};  // Luigi was last hurt
 std::atomic<uint64_t> sHoldsAt{0}, sRingsAt{0};  // the vacuum last held a ghost; the professor began to call
@@ -225,7 +227,7 @@ XrActionSet sSet = XR_NULL_HANDLE;
 XrPath sHands[2];
 XrAction aPoint = XR_NULL_HANDLE, aPointL = XR_NULL_HANDLE;
 XrSpace sPointSpace = XR_NULL_HANDLE, sLeftSpace = XR_NULL_HANDLE, sFloorSpace = XR_NULL_HANDLE;
-XrAction aMove, aAim, aA, aB, aX, aY, aStart, aL3, aTrigL, aTrigR, aRumble, aGripL, aR3;
+XrAction aMove, aAim, aA, aB, aX, aY, aStart, aL3, aTrigL, aTrigR, aRumble, aGripL, aGripR, aR3;
 
 std::mutex sPadMutex;
 QuestPad sPad{};
@@ -442,7 +444,7 @@ bool initActions() {
     const auto V = XR_ACTION_TYPE_VECTOR2F_INPUT;
     if (!makeAction(aMove, "move", V) || !makeAction(aAim, "aim", V) || !makeAction(aA, "a", B) || !makeAction(aB, "b", B) ||
         !makeAction(aX, "x", B) || !makeAction(aY, "y", B) || !makeAction(aStart, "start", B) || !makeAction(aL3, "items", B) ||
-        !makeAction(aGripL, "adjust", F) || !makeAction(aR3, "invert", B) || !makeAction(aTrigL, "blow", F) || !makeAction(aTrigR, "vacuum", F) ||
+        !makeAction(aGripL, "adjust", F) || !makeAction(aGripR, "light", F) || !makeAction(aR3, "invert", B) || !makeAction(aTrigL, "blow", F) || !makeAction(aTrigR, "vacuum", F) ||
         !makeAction(aPoint, "point", XR_ACTION_TYPE_POSE_INPUT) || !makeAction(aPointL, "point_left", XR_ACTION_TYPE_POSE_INPUT) || !makeAction(aRumble, "rumble", XR_ACTION_TYPE_VIBRATION_OUTPUT, true))
         return false;
     const std::vector<XrActionSuggestedBinding> binds = {
@@ -451,7 +453,7 @@ bool initActions() {
         {aX, path("/user/hand/left/input/x/click")},           {aY, path("/user/hand/left/input/y/click")},
         {aStart, path("/user/hand/left/input/menu/click")},    {aL3, path("/user/hand/left/input/thumbstick/click")},
         {aTrigL, path("/user/hand/left/input/trigger/value")}, {aTrigR, path("/user/hand/right/input/trigger/value")},
-        {aGripL, path("/user/hand/left/input/squeeze/value")}, {aR3, path("/user/hand/right/input/thumbstick/click")},
+        {aGripL, path("/user/hand/left/input/squeeze/value")}, {aGripR, path("/user/hand/right/input/squeeze/value")}, {aR3, path("/user/hand/right/input/thumbstick/click")},
         {aPoint, path("/user/hand/right/input/aim/pose")},     {aPointL, path("/user/hand/left/input/aim/pose")},
         {aRumble, path("/user/hand/left/output/haptic")},      {aRumble, path("/user/hand/right/output/haptic")},
     };
@@ -592,6 +594,7 @@ void applyChoices() {
     recomp::questtext::gLefty = sChoice.lefty;
     sSharp = sChoice.sharp;
     sHearts = sChoice.hearts;
+    sStoryInside = sChoice.story;
     sTextSize = sChoice.textSize;
     sTextAway = sChoice.textAway;
     sSafe = sChoice.safe;
@@ -638,6 +641,8 @@ void loadChoices() {
             if (std::sscanf(line, "text_size=%d", &v) == 1) sChoice.textSize = std::clamp(v, 70, 150);
             if (std::sscanf(line, "text_distance=%d", &v) == 1) sChoice.textAway = std::clamp(v, 0, 2);
             if (std::sscanf(line, "hearts_in_hand=%d", &v) == 1) sChoice.hearts = v != 0;
+            if (std::sscanf(line, "flashlight_button=%d", &v) == 1) sChoice.lamp = std::clamp(v, 0, 3);
+            if (std::sscanf(line, "story_first_person=%d", &v) == 1) sChoice.story = v != 0;
             if (std::sscanf(line, "cheat_invulnerable=%d", &v) == 1) sChoice.safe = v != 0;
             if (std::sscanf(line, "cheat_vacuum=%d", &v) == 1) sChoice.vacuum = std::clamp(v, 1, 4);
             if (std::sscanf(line, "cheat_weak_ghosts=%d", &v) == 1) sChoice.ghosts = std::clamp(v, 1, 4);
@@ -659,6 +664,7 @@ void saveChoices() {
         std::fprintf(f, "hit_look=%d\nvibration=%d\n", sChoice.hit, sChoice.shake);
         std::fprintf(f, "left_handed=%d\nsharpness=%d\ntext_size=%d\ntext_distance=%d\nhearts_in_hand=%d\n", sChoice.lefty ? 1 : 0, sChoice.sharp, sChoice.textSize,
                      sChoice.textAway, sChoice.hearts ? 1 : 0);
+        std::fprintf(f, "flashlight_button=%d\nstory_first_person=%d\n", sChoice.lamp, sChoice.story ? 1 : 0);
         std::fclose(f);
     }
     sayChoices();
@@ -1164,12 +1170,12 @@ int feels() {
     return f;
 }
 enum MenuRow { kView, kTurning, kTurnBy, kTunnelRow, kPosition, kHeight, kAim, kBeam, kCut, kHitLook, kSteady, kNearWall, kTextures, kShake, kLook, kCheats, kToStart, kClose,
-               kHandRow, kFlip, kSharpRow, kTextSizeRow, kTextAwayRow, kHeartsRow, kToMoving, kToHands, kToPicture, kToMain };
+               kHandRow, kFlip, kSharpRow, kTextSizeRow, kTextAwayRow, kHeartsRow, kToMoving, kToHands, kToPicture, kToMain, kLampRow, kStoryRow };
 // The options' pages: the first, and those it leads to.
 const std::vector<MenuRow> kPages[] = {
     {kView, kToMoving, kToHands, kToPicture, kShake, kLook, kCheats, kToStart, kClose},
-    {kTurning, kTurnBy, kTunnelRow, kPosition, kHeight, kCut, kToMain},
-    {kHandRow, kAim, kFlip, kSteady, kToMain},
+    {kTurning, kTurnBy, kTunnelRow, kPosition, kHeight, kStoryRow, kCut, kToMain},
+    {kHandRow, kAim, kFlip, kLampRow, kSteady, kToMain},
     {kSharpRow, kTextSizeRow, kTextAwayRow, kHeartsRow, kTextures, kBeam, kHitLook, kNearWall, kToMain},
 };
 const char* const kPageNames[] = {"VR options", "Moving and comfort", "Hands and controls", "Picture and text"};
@@ -1243,6 +1249,7 @@ std::vector<questmenu::Row> menuRows() {
     else std::snprintf(by, sizeof(by), "%d degrees", sChoice.step);
     std::snprintf(lift, sizeof(lift), sChoice.lift ? "%+d cm" : "Normal", sChoice.lift);
     const bool f = sChoice.first;
+    static const char* const lamp[] = {"Hold B", "Press B", "Hold right grip", "Press right grip"};
     static const char* const sharp[] = {"Auto", "Highest", "High", "Medium", "Low"};
     static const char* const away[] = {"Near", "Normal", "Far"};
     const std::vector<questmenu::Row> all = {  // in MenuRow's order
@@ -1275,6 +1282,8 @@ std::vector<questmenu::Row> menuRows() {
         {"Hands and controls", "", "Left-handed, aiming, up and down"},
         {"Picture and text", "", "Sharpness, text size, hearts, textures, dust"},
         {"Back", "", "To the first page"},
+        {"Flashlight off", lamp[sChoice.lamp], "Hold it, or press once for off and once more for on"},
+        {"Story scenes", sChoice.story ? "1st person" : "Big screen", "The game's cutscenes. In 1st person you may stand beside Luigi", f},
     };
     std::vector<questmenu::Row> rows;
     for (const MenuRow r : kPages[sMenu.page]) rows.push_back(all[size_t(r)]);
@@ -1371,6 +1380,8 @@ void changeRow(int row, int by, bool pressed) {
     case kTextSizeRow: sChoice.textSize = next({70, 85, 100, 115, 130, 150}, sChoice.textSize); break;
     case kTextAwayRow: sChoice.textAway = next({0, 1, 2}, sChoice.textAway); break;
     case kHeartsRow: sChoice.hearts = !sChoice.hearts; break;
+    case kLampRow: sChoice.lamp = next({0, 1, 2, 3}, sChoice.lamp); break;
+    case kStoryRow: sChoice.story = !sChoice.story; break;
     case kToMoving: toPage(1); break;
     case kToHands: toPage(2); break;
     case kToPicture: toPage(3); break;
@@ -1614,6 +1625,24 @@ void updatePad(float dt) {  // dt: seconds of the display's time since the last 
                 if (letGo && button(aX)) p.a = true;
                 if (letGo && button(aY)) p.b = true;
                 if (grip) p.aimX = p.moveX, p.aimY = p.moveY, p.moveX = p.moveY = 0;
+            }
+            {  // the flashlight's button: the game has it off while B is held
+                static bool off = false, down = true;
+                const bool now = sChoice.lamp > 1 ? amount(aGripR) > (down ? 0.35f : 0.65f) : p.b;
+                const uint64_t t = SDL_GetTicks(), alive = sAliveAt;
+                const bool his = t < alive + 300;  // Luigi is the player's, not a menu's or a scene's
+                bool talks;
+                {
+                    std::lock_guard lk(sTextMutex);
+                    talks = sText.at && t < sText.at + 200;  // (B goes on, there)
+                }
+                const bool plays = his && !menu && !boy && !swallow && !talks;
+                if (!his || !(sChoice.lamp & 1)) off = false;
+                else if (plays && now && !down) off = !off, tick();
+                down = now;
+                if (plays && sChoice.lamp == 1) p.b = off;
+                else if (plays && sChoice.lamp == 2) p.b = p.b || now;
+                else if (plays && sChoice.lamp == 3) p.b = p.b || off;
             }
             if (menu) p = {};
         }
@@ -1996,16 +2025,17 @@ uint32_t addPanels(const XrCompositionLayerBaseHeader** layers, bool first) {
 // The Game Boy Horror large in the hand: the same as the display's one there in play, grown out of it. `grown`: 0 to 1.
 // Gives its layer, and where its screen is.
 XrVector3f sBoyTop{};  // the middle of its upper edge
-uint32_t addBoy(const XrCompositionLayerBaseHeader** layers, float grown, XrPosef& screen, float& width, const XrPosef* where = nullptr) {
-    static Panel body;
-    static XrCompositionLayerQuad quad;
+uint32_t addBoy(const XrCompositionLayerBaseHeader** layers, float grown, XrPosef& screen, float& width, const XrPosef* where = nullptr, bool frame = false) {  // frame: without its screen
+    static Panel body, around;
+    static XrCompositionLayerQuad quad, over;
     static questart::Art art;
     static bool drawn = false;
     {
         std::lock_guard lk(sArtMutex);
         if (sArtNew) {
             if (body.chain) xrDestroySwapchain(body.chain);
-            body = Panel{};
+            if (around.chain) xrDestroySwapchain(around.chain);
+            body = around = Panel{};
             art = sArt;
             sArtNew = drawn = false;
         }
@@ -2023,8 +2053,11 @@ uint32_t addBoy(const XrCompositionLayerBaseHeader** layers, float grown, XrPose
             art.hole[0] = 0.09f, art.hole[1] = 0.1f, art.hole[2] = 0.91f, art.hole[3] = 0.62f;
         }
         body.show(p);
+        for (int y = int(art.hole[1] * float(p.h)); y < int(art.hole[3] * float(p.h)); y++)
+            for (int x = int(art.hole[0] * float(p.w)); x < int(art.hole[2] * float(p.w)); x++) p.px[(size_t(y) * size_t(p.w) + size_t(x)) * 4 + 3] = 0;
+        around.show(p);
     }
-    if (!body.ready) return 0;
+    if (!body.ready || (frame && !around.ready)) return 0;
     XrPosef at = ahead(0.6f, 0.12f);
     {
         std::lock_guard lk(sHouseMutex);
@@ -2033,8 +2066,9 @@ uint32_t addBoy(const XrCompositionLayerBaseHeader** layers, float grown, XrPose
     if (where) at = *where;
     const BoyAt b = boyAt(at, grown);
     sBoyTop = b.top;
-    quad = body.quad(sSpace, b.body, b.wide);
-    layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
+    XrCompositionLayerQuad& q = frame ? over : quad;
+    q = (frame ? around : body).quad(sSpace, b.body, b.wide);
+    layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&q);
     width = b.screenWide;
     screen = {b.body.orientation, add(b.screen, turn(b.body.orientation, {0, 0, 0.003f}))};
     return 1;
@@ -2170,16 +2204,18 @@ void runFrame() {
         layers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&room);
         // The hands and the display are the player's: they stay where he has them while the room turns.
         if (still || !p.hands) return;
-        {  // the Game Boy with the professor on it, where it was when this picture was placed
-            CallAt c{};
+        // The Game Boy with the professor on it, where it was when this picture was placed: once behind the hands' picture, which
+        // has him, and its frame once more before it, so that the hands do not lie on it.
+        CallAt c{};
+        XrPosef boyAtNow{};
+        float boyWide = 0;
+        {
             {
                 std::lock_guard lk(sHouseMutex);
                 for (const CallAt& one : sCalls)
                     if (one.placed && one.placed == p.tag.placed) c = one;
             }
-            XrPosef at{};
-            float wide = 0;
-            if (c.placed) count += addBoy(layers + count, c.grown, at, wide, &c.hand);
+            if (c.placed) count += addBoy(layers + count, c.grown, boyAtNow, boyWide, &c.hand);
         }
         for (int eye = 0; eye < 2; eye++) {
             handViews[eye].pose = p.tag.pose[eye];
@@ -2200,6 +2236,7 @@ void runFrame() {
         hands.viewCount = 2;
         hands.views = handViews;
         layers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&hands);
+        if (c.placed) count += addBoy(layers + count, c.grown, boyAtNow, boyWide, &c.hand, true);
     };
     static float grown = 0;
     if (fs.shouldRender && copyNewest() && sPictures[sKind].have) {
@@ -2415,6 +2452,7 @@ bool questSucking() { return sSucks; }
 QuestCheats questCheats() { return {sSafe, float(sPower), 1.0f / float(std::max(sWeak.load(), 1))}; }
 int questSharp() { return sSharp; }
 bool questHeartsHeld() { return sHearts; }
+bool questStoryInside() { return sStoryInside; }
 bool questLefty() { return sLefty; }
 bool questGoTo(int& map, int& point) {
     const int i = sGoTo.exchange(-1);

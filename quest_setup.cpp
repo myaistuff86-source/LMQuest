@@ -492,7 +492,7 @@ QuestStartPage aboutPage() {
     p.title = "About LMQuest";
     p.rows = {{"Back", "", ""}};
     p.notes = {
-        "Version 0.72, free. If you paid for it, ask for your money back",
+        "Version 0.83, free. If you paid for it, ask for your money back",
         "",
         "A VR version of Luigi's Mansion Recompiled by rob646464,",
         "shared with his permission. Thank you!",
