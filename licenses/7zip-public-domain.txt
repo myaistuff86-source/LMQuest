@@ -1,0 +1,4 @@
+7-Zip, Copyright (C) Igor Pavlov, https://www.7-zip.org
+
+LMQuest unpacks .7z texture packs with some files from 7-Zip's folder C (here: sevenzip). Each of these files says that it
+is in the public domain ("Igor Pavlov : Public domain"). They are unchanged. Nothing from 7-Zip's LGPL parts is used.

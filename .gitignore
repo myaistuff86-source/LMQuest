@@ -1,0 +1,11 @@
+# never in here: anything of the game, or your signing key
+*.iso
+*.gcm
+*.ciso
+*.rvz
+*.nkit
+module.so
+*.keystore
+*.jks
+*.apk
+*.log
